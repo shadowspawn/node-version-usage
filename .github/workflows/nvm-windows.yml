@@ -1,0 +1,149 @@
+name: nvm-windows .node-version check
+
+# Manual only. Each fixture runs in its own job; a final job collects the
+# results into one table row in the run summary.
+#
+# Tests nvm-windows v2 (repo nvm-windows/nvm), which reads .node-version in
+# shim mode: the node shim resolves the version from the current directory.
+# Docs: https://docs.nvm-windows.com/guide/version-resolution
+on:
+  workflow_dispatch:
+    inputs:
+      nvm_tag:
+        description: 'nvm-windows release tag (e.g. v2.1.0-beta.17), or "latest" for the newest release including pre-releases'
+        default: latest
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  NVM_REPO: nvm-windows/nvm
+
+jobs:
+  fixture:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Each fixture uses a distinct version so a match is unambiguous.
+          - { fixture: simple,   expected: v20.3.0 }
+          - { fixture: vsimple,  expected: v20.5.0 }
+          - { fixture: partial,  expected: v20.4.0 }
+          - { fixture: eol-lin,  expected: v20.0.0 }
+          - { fixture: eol-none, expected: v20.1.0 }
+          - { fixture: eol-win,  expected: v20.0.0 }
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show fixture bytes
+        run: Format-Hex fixtures/${{ matrix.fixture }}/.node-version
+
+      - name: Download nvm-windows installer
+        id: download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NVM_TAG: ${{ inputs.nvm_tag }}
+        run: |
+          $tag = $env:NVM_TAG
+          if ($tag -eq 'latest') {
+            # gh release list includes pre-releases (all v2 releases are pre-releases so far).
+            $tag = gh release list -R $env:NVM_REPO --limit 1 --json tagName --jq '.[0].tagName'
+          }
+          Write-Host "nvm-windows tag: $tag"
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          gh release download $tag -R $env:NVM_REPO -p '*-x64-setup.exe' -D "$env:RUNNER_TEMP\nvm"
+          Get-ChildItem "$env:RUNNER_TEMP\nvm"
+
+      - name: Install nvm-windows (silent)
+        run: |
+          $installer = Get-ChildItem "$env:RUNNER_TEMP\nvm\*-x64-setup.exe" | Select-Object -First 1
+          $p = Start-Process $installer.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          Write-Host "Installer exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+
+          # The installer updates PATH and env vars in the registry, which this job
+          # can't see yet. Pass any new entries on to later steps.
+          $current = $env:Path -split ';'
+          $added = foreach ($scope in 'User','Machine') {
+            ([Environment]::GetEnvironmentVariable('Path', $scope) -split ';') |
+              Where-Object { $_ -and ($current -notcontains $_) }
+          }
+          # GITHUB_PATH prepends, so these win over the runner's own Node.
+          $added | Select-Object -Unique | ForEach-Object { Write-Host "PATH += $_"; $_ >> $env:GITHUB_PATH }
+          foreach ($scope in 'User','Machine') {
+            $vars = [Environment]::GetEnvironmentVariables($scope)
+            foreach ($name in $vars.Keys) {
+              if ($name -like 'NVM*') { Write-Host "$name=$($vars[$name])"; "$name=$($vars[$name])" >> $env:GITHUB_ENV }
+            }
+          }
+
+      - name: Configure nvm-windows
+        run: |
+          # These are the documented defaults; set explicitly so the test doesn't depend on them.
+          nvm config set mode=shim
+          nvm config set auto_use=true
+          nvm config set auto_install=false
+
+      - name: nvm diagnostics
+        continue-on-error: true
+        run: |
+          nvm config
+          nvm env
+          Get-Command node -All | Format-Table Source
+
+      # Install the target first so the result doesn't depend on auto-install.
+      - name: Install target Node version
+        run: nvm install ('${{ matrix.expected }}'.TrimStart('v'))
+
+      - name: Run node in fixture folder
+        working-directory: fixtures/${{ matrix.fixture }}
+        run: |
+          $node = Get-Command node -ErrorAction SilentlyContinue
+          $source = if ($node) { $node.Source } else { 'none' }
+          Write-Host "node resolves to: $source"
+          # Shows which file nvm read and what it resolved; diagnostic only.
+          node --nvm-which --version 2>&1 | Out-String | Write-Host
+          $actual = if ($node) { "$(node --version 2>&1)".Trim() } else { 'none' }
+          $fromNvm = $node -and ($source -notlike "$env:ProgramFiles\nodejs\*")
+          $pass = $fromNvm -and ($actual -eq '${{ matrix.expected }}')
+          $result = if ($pass) { 'pass' } else { 'fail' }
+          Write-Host "Result: $result (expected ${{ matrix.expected }}, got $actual)"
+          "${{ matrix.fixture }}`t$result`t$actual`t${{ steps.download.outputs.tag }}" | Set-Content "$env:RUNNER_TEMP\result.tsv"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-${{ matrix.fixture }}
+          path: ${{ runner.temp }}/result.tsv
+
+  summary:
+    needs: fixture
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: result-*
+      - name: Write summary table
+        run: |
+          get() { cut -f"$2" "result-$1/result.tsv" 2>/dev/null || echo "?"; }
+          cell() {
+            case "$(get "$1" 2)" in
+              pass) echo ':white_check_mark:' ;;
+              fail) echo ":x: (got \`$(get "$1" 3)\`)" ;;
+              *)    echo ':grey_question: (job failed)' ;;
+            esac
+          }
+          nvm_tag=$(cat result-*/result.tsv 2>/dev/null | head -1 | cut -f4)
+          {
+            echo "## nvm-windows ${nvm_tag:-unknown}"
+            echo
+            echo '| simple | leading `v` | partial | Unix EOL | No EOL | Win EOL |'
+            echo '| :---: | :---: | :---: | :---: | :---: | :---: |'
+            echo "| $(cell simple) | $(cell vsimple) | $(cell partial) | $(cell eol-lin) | $(cell eol-none) | $(cell eol-win) |"
+          } >> "$GITHUB_STEP_SUMMARY"
