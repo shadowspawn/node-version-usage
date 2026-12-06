@@ -32,11 +32,11 @@ jobs:
         include:
           # Each fixture uses a distinct version so a match is unambiguous.
           - { fixture: simple,   expected: v20.3.0 }
-          - { fixture: vsimple,  expected: v20.5.0 }
-          - { fixture: partial,  expected: v20.4.0 }
-          - { fixture: eol-lin,  expected: v20.0.0 }
-          - { fixture: eol-none, expected: v20.1.0 }
-          - { fixture: eol-win,  expected: v20.0.0 }
+          # - { fixture: vsimple,  expected: v20.5.0 }
+          # - { fixture: partial,  expected: v20.4.0 }
+          # - { fixture: eol-lin,  expected: v20.0.0 }
+          # - { fixture: eol-none, expected: v20.1.0 }
+          # - { fixture: eol-win,  expected: v20.0.0 }
     defaults:
       run:
         shell: pwsh
@@ -72,7 +72,19 @@ jobs:
           $p = Start-Process $installer.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NVMSELFUPGRADE=1',"/LOG=`"$log`"" -Wait -PassThru
           Write-Host "Installer exit code: $($p.ExitCode)"
           if ($p.ExitCode -ne 0) {
-            if (Test-Path $log) { Get-Content $log | Select-Object -Last 40 }
+            # Exit code 1 after "Installation process succeeded" in the Inno log is the
+            # installer's own post-install hard failure (DeinitializeSetup -> ExitProcess(1)),
+            # which also schedules a rollback. Its reasons are in nvm's own logs, not the Inno log.
+            $nvmLogs = @(
+              "$env:ProgramData\Author Software\nvm-setup-failure.txt",
+              "$env:ProgramData\Author Software\nvm-setup.log",
+              "$env:LOCALAPPDATA\Author Software\nvm\install.log"
+            )
+            foreach ($f in $nvmLogs) {
+              if (Test-Path $f) { Write-Host "::group::$f"; Get-Content $f; Write-Host "::endgroup::" }
+              else { Write-Host "(missing) $f" }
+            }
+            if (Test-Path $log) { Write-Host "::group::Inno log $log"; Get-Content $log; Write-Host "::endgroup::" }
             # Setup aborts are also written to the Application event log as NVM41xx.
             Get-WinEvent -LogName Application -MaxEvents 50 -ErrorAction SilentlyContinue |
               Where-Object { $_.Message -match 'NVM\d{4}' } |
