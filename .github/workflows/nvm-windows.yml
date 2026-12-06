@@ -82,19 +82,18 @@ jobs:
           $p = Start-Process $installer.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NVMSELFUPGRADE=1',"/LOG=`"$log`"" -Wait -PassThru
           Write-Host "Installer exit code: $($p.ExitCode)"
 
-          # nvm's own logs. install.log is only written when there were warnings;
-          # nvm-setup-failure.txt only on a hard failure.
-          $nvmLogs = @(
-            "$env:ProgramData\Author Software\nvm-setup-failure.txt",
-            "$env:ProgramData\Author Software\nvm-setup.log",
-            "$env:LOCALAPPDATA\Author Software\nvm\install.log"
-          )
-          foreach ($f in $nvmLogs) {
-            if (Test-Path $f) { Write-Host "::group::$f"; Get-Content $f; Write-Host "::endgroup::" }
-          }
-
           if ($p.ExitCode -ne 0 -or -not (Test-Path "$env:LOCALAPPDATA\Author Software\nvm\nvm.exe")) {
-            if (Test-Path $log) { Write-Host "::group::Inno log $log"; Get-Content $log; Write-Host "::endgroup::" }
+            # nvm's own logs (install.log only exists if there were warnings,
+            # nvm-setup-failure.txt only on a hard failure), then the Inno Setup log.
+            $logs = @(
+              "$env:ProgramData\Author Software\nvm-setup-failure.txt",
+              "$env:ProgramData\Author Software\nvm-setup.log",
+              "$env:LOCALAPPDATA\Author Software\nvm\install.log",
+              $log
+            )
+            foreach ($f in $logs) {
+              if (Test-Path $f) { Write-Host "::group::$f"; Get-Content $f; Write-Host "::endgroup::" }
+            }
             # Setup aborts are also written to the Application event log as NVM41xx.
             Get-WinEvent -LogName Application -MaxEvents 50 -ErrorAction SilentlyContinue |
               Where-Object { $_.Message -match 'NVM\d{4}' } |
@@ -150,9 +149,9 @@ jobs:
           Write-Host $which
           $fromFile = $which -match 'source=\.node-version\b'
           $actual = if ($node) { "$(node --version 2>&1)".Trim() } else { 'none' }
-          $fromNvm = $node -and ($source -notlike "$env:ProgramFiles\nodejs\*")
-          $pass = $fromNvm -and $fromFile -and ($actual -eq '${{ matrix.expected }}')
-          if ($fromNvm -and -not $fromFile) { Write-Host "Version did not come from .node-version" }
+          # Only the nvm shim prints a resolution line, so $fromFile also proves node is nvm's.
+          $pass = $fromFile -and ($actual -eq '${{ matrix.expected }}')
+          if ($node -and -not $fromFile) { Write-Host "Version did not come from .node-version" }
           $result = if ($pass) { 'pass' } else { 'fail' }
           Write-Host "Result: $result (expected ${{ matrix.expected }}, got $actual)"
           "${{ matrix.fixture }}`t$result`t$actual`t${{ steps.download.outputs.tag }}" | Set-Content "$env:RUNNER_TEMP\result.tsv"
