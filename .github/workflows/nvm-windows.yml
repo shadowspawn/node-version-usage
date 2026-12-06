@@ -32,16 +32,16 @@ jobs:
         include:
           # Each fixture uses a distinct version so a match is unambiguous.
           - { fixture: simple,   expected: v20.3.0 }
-          # - { fixture: vsimple,  expected: v20.5.0 }
-          # - { fixture: partial,  expected: v20.4.0 }
-          # - { fixture: eol-lin,  expected: v20.0.0 }
-          # - { fixture: eol-none, expected: v20.1.0 }
-          # - { fixture: eol-win,  expected: v20.0.0 }
+          - { fixture: vsimple,  expected: v20.5.0 }
+          - { fixture: partial,  expected: v20.4.0 }
+          - { fixture: eol-lin,  expected: v20.0.0 }
+          - { fixture: eol-none, expected: v20.1.0 }
+          - { fixture: eol-win,  expected: v20.0.0 }
     defaults:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Show fixture bytes
         run: Format-Hex fixtures/${{ matrix.fixture }}/.node-version
@@ -143,16 +143,21 @@ jobs:
           $node = Get-Command node -ErrorAction SilentlyContinue
           $source = if ($node) { $node.Source } else { 'none' }
           Write-Host "node resolves to: $source"
-          # Shows which file nvm read and what it resolved; diagnostic only.
-          node --nvm-which --version 2>&1 | Out-String | Write-Host
+          # The shim prints e.g. "nvm version resolution: source=.node-version requested=20.3.0 ..."
+          # Requiring source=.node-version means the version came from the fixture file,
+          # not a fallback to nvm's default.
+          $which = if ($node) { node --nvm-which --version 2>&1 | Out-String } else { '' }
+          Write-Host $which
+          $fromFile = $which -match 'source=\.node-version\b'
           $actual = if ($node) { "$(node --version 2>&1)".Trim() } else { 'none' }
           $fromNvm = $node -and ($source -notlike "$env:ProgramFiles\nodejs\*")
-          $pass = $fromNvm -and ($actual -eq '${{ matrix.expected }}')
+          $pass = $fromNvm -and $fromFile -and ($actual -eq '${{ matrix.expected }}')
+          if ($fromNvm -and -not $fromFile) { Write-Host "Version did not come from .node-version" }
           $result = if ($pass) { 'pass' } else { 'fail' }
           Write-Host "Result: $result (expected ${{ matrix.expected }}, got $actual)"
           "${{ matrix.fixture }}`t$result`t$actual`t${{ steps.download.outputs.tag }}" | Set-Content "$env:RUNNER_TEMP\result.tsv"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: result-${{ matrix.fixture }}
           path: ${{ runner.temp }}/result.tsv
@@ -162,7 +167,7 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: result-*
       - name: Write summary table
