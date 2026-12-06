@@ -65,6 +65,16 @@ jobs:
       - name: Install nvm-windows (silent)
         run: |
           $installer = Get-ChildItem "$env:RUNNER_TEMP\nvm\*-x64-setup.exe" | Select-Object -First 1
+
+          # The runner has Node preinstalled in C:\Program Files\nodejs. The installer detects
+          # it (by node.exe in that folder) and "adopts" it: copies it into nvm, then uninstalls
+          # it. On the runner the setup process dies during that copy, before PATH is set up.
+          # Moving the folder aside means there's nothing to detect.
+          $officialNode = "$env:ProgramFiles\nodejs"
+          if (Test-Path "$officialNode\node.exe") {
+            Write-Host "Moving runner's preinstalled Node out of the way: $officialNode"
+            Rename-Item $officialNode "$officialNode.runner"
+          }
           # The installer's fleet gate (installer/fleetgate.iss) aborts silent installs
           # that have no visible console ancestor or package-manager parent, as on a CI
           # runner. /NVMSELFUPGRADE=1 is the bypass its own in-app upgrade path uses.
@@ -106,6 +116,8 @@ jobs:
           $nvmExe = "$env:LOCALAPPDATA\Author Software\nvm\nvm.exe"
           if (Test-Path "$env:ProgramData\Author Software\nvm-setup-failure.txt") { Write-Host "::error::Installer recorded a failure"; exit 1 }
           if (-not (Test-Path $nvmExe)) { Write-Host "::error::nvm.exe missing after install (rolled back?)"; exit 1 }
+          # install.log is only written when the post-install steps (PATH, shims) finish.
+          if (-not (Test-Path "$env:LOCALAPPDATA\Author Software\nvm\install.log")) { Write-Host "::error::Post-install steps did not complete (no install.log)"; exit 1 }
           if ($p.ExitCode -ne 0) { Write-Host "::warning::Installer exit code $($p.ExitCode), but nvm.exe is present; continuing" }
 
           # The installer updates PATH and env vars in the registry, which this job
