@@ -60,13 +60,9 @@ jobs:
             Write-Host "::error::winget is not available on this runner"
             exit 1
           }
-          # --no-progress (winget 1.29+) keeps progress bars out of the log.
-          $wingetVersion = (winget --version).Trim()
-          Write-Host "winget $wingetVersion"
-          $quiet = if ([version]($wingetVersion.TrimStart('v') -replace '-.*') -ge [version]'1.29') { '--no-progress' } else { @() }
           $version = $env:NVM_VERSION
           if ($version -eq 'latest') {
-            $show = winget show --id $env:NVM_PACKAGE --exact --source winget --accept-source-agreements --disable-interactivity $quiet | Out-String
+            $show = winget show --id $env:NVM_PACKAGE --exact --source winget --accept-source-agreements --disable-interactivity | Out-String
             Write-Host $show
             if ($show -notmatch '(?m)^Version:\s*(\S+)') {
               Write-Host "::error::Could not read the latest $env:NVM_PACKAGE version from winget"
@@ -92,7 +88,7 @@ jobs:
           $log = "$env:RUNNER_TEMP\nvm-setup.log"
           winget install --id $env:NVM_PACKAGE --exact --source winget --version $version `
             --silent --accept-package-agreements --accept-source-agreements --disable-interactivity `
-            --log $wingetLog --custom "/LOG=`"$log`"" $quiet
+            --log $wingetLog --custom "/LOG=`"$log`""
           $exitCode = $LASTEXITCODE
           Write-Host "winget exit code: $exitCode"
 
@@ -149,13 +145,7 @@ jobs:
 
       # Install the target first so the result doesn't depend on auto-install.
       - name: Install target Node version
-        run: |
-          # nvm has no option to turn off its download progress, which redraws one line
-          # with carriage returns. Keep only the final state of each line.
-          $out = nvm install ('${{ matrix.expected }}'.TrimStart('v')) 2>&1
-          $code = $LASTEXITCODE
-          $out | ForEach-Object { ("$_" -split "`r" | Where-Object { $_.Trim() })[-1] } | Where-Object { $_ }
-          exit $code
+        run: nvm install ('${{ matrix.expected }}'.TrimStart('v'))
 
       - name: Run node in fixture folder
         working-directory: fixtures/${{ matrix.fixture }}
