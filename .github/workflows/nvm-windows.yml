@@ -82,43 +82,26 @@ jobs:
           $p = Start-Process $installer.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NVMSELFUPGRADE=1',"/LOG=`"$log`"" -Wait -PassThru
           Write-Host "Installer exit code: $($p.ExitCode)"
 
-          # The exit code isn't trustworthy: in an earlier run it was 1 while the installer
-          # was still working (copying the runner's preinstalled Node). Wait for the setup
-          # process (setup.exe extracts and runs a matching *.tmp) and its helpers to finish.
-          Write-Host "::group::Processes still running after installer returned"
-          Get-Process | Where-Object { $_.Name -match 'setup|robocopy|msiexec|nvm|reshim|sync' } |
-            Format-Table Id, Name, Path -AutoSize | Out-String -Width 300 | Write-Host
-          Write-Host "::endgroup::"
-          $deadline = (Get-Date).AddMinutes(10)
-          while ((Get-Date) -lt $deadline) {
-            $busy = Get-Process | Where-Object { $_.Name -match '-setup|robocopy' }
-            if (-not $busy) { break }
-            Start-Sleep -Seconds 2
-          }
-          if ($busy) { Write-Host "::warning::Installer processes still running after 10 minutes: $($busy.Name -join ', ')" }
-
+          # nvm's own logs. install.log is only written when there were warnings;
+          # nvm-setup-failure.txt only on a hard failure.
           $nvmLogs = @(
             "$env:ProgramData\Author Software\nvm-setup-failure.txt",
             "$env:ProgramData\Author Software\nvm-setup.log",
-            "$env:LOCALAPPDATA\Author Software\nvm\install.log",
-            $log
+            "$env:LOCALAPPDATA\Author Software\nvm\install.log"
           )
           foreach ($f in $nvmLogs) {
             if (Test-Path $f) { Write-Host "::group::$f"; Get-Content $f; Write-Host "::endgroup::" }
-            else { Write-Host "(missing) $f" }
           }
-          # Setup aborts are also written to the Application event log as NVM41xx.
-          Get-WinEvent -LogName Application -MaxEvents 50 -ErrorAction SilentlyContinue |
-            Where-Object { $_.Message -match 'NVM\d{4}' } |
-            Format-List TimeCreated, Id, Message
 
-          # Judge success by what's on disk, not the exit code.
-          $nvmExe = "$env:LOCALAPPDATA\Author Software\nvm\nvm.exe"
-          if (Test-Path "$env:ProgramData\Author Software\nvm-setup-failure.txt") { Write-Host "::error::Installer recorded a failure"; exit 1 }
-          if (-not (Test-Path $nvmExe)) { Write-Host "::error::nvm.exe missing after install (rolled back?)"; exit 1 }
-          # install.log is only written when the post-install steps (PATH, shims) finish.
-          if (-not (Test-Path "$env:LOCALAPPDATA\Author Software\nvm\install.log")) { Write-Host "::error::Post-install steps did not complete (no install.log)"; exit 1 }
-          if ($p.ExitCode -ne 0) { Write-Host "::warning::Installer exit code $($p.ExitCode), but nvm.exe is present; continuing" }
+          if ($p.ExitCode -ne 0 -or -not (Test-Path "$env:LOCALAPPDATA\Author Software\nvm\nvm.exe")) {
+            if (Test-Path $log) { Write-Host "::group::Inno log $log"; Get-Content $log; Write-Host "::endgroup::" }
+            # Setup aborts are also written to the Application event log as NVM41xx.
+            Get-WinEvent -LogName Application -MaxEvents 50 -ErrorAction SilentlyContinue |
+              Where-Object { $_.Message -match 'NVM\d{4}' } |
+              Format-List TimeCreated, Id, Message
+            Write-Host "::error::nvm-windows install failed (exit code $($p.ExitCode))"
+            exit 1
+          }
 
           # The installer updates PATH and env vars in the registry, which this job
           # can't see yet. Pass any new entries on to later steps.
