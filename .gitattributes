@@ -1,0 +1,2 @@
+# Line-endings matter in fixtures, leave them alone.
+fixtures/** -text
