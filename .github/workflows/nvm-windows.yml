@@ -5,14 +5,19 @@ name: nvm-windows .node-version check
 # Manual only. Each fixture runs in its own job; a final job collects the
 # results into one table row in the run summary.
 #
-# Tests nvm-windows v2 (repo nvm-windows/nvm), which reads .node-version in
-# shim mode: the node shim resolves the version from the current directory.
+# Tests nvm-windows v2, which reads .node-version in shim mode: the node shim
+# resolves the version from the current directory.
 # Docs: https://docs.nvm-windows.com/guide/version-resolution
+#
+# Installs the official release from winget (package AuthorSoftware.NVMWindows).
+# winget only carries stable releases, not the GitHub pre-releases. The installer
+# refuses unattended installs unless a package manager such as winget launches it
+# (installer/fleetgate.iss in nvm-windows/nvm), so winget is the supported route here.
 on:
   workflow_dispatch:
     inputs:
-      nvm_tag:
-        description: 'nvm-windows release tag (e.g. v2.1.0-beta.17), or "latest" for the newest release including pre-releases'
+      nvm_version:
+        description: 'winget version of AuthorSoftware.NVMWindows (e.g. 2.0.1), or "latest"'
         default: latest
         required: true
 
@@ -20,7 +25,7 @@ permissions:
   contents: read
 
 env:
-  NVM_REPO: nvm-windows/nvm
+  NVM_PACKAGE: AuthorSoftware.NVMWindows
 
 jobs:
   fixture:
@@ -46,25 +51,27 @@ jobs:
       - name: Show fixture bytes
         run: Format-Hex fixtures/${{ matrix.fixture }}/.node-version
 
-      - name: Download nvm-windows installer
-        id: download
+      - name: Install nvm-windows (winget)
+        id: install
         env:
-          GH_TOKEN: ${{ github.token }}
-          NVM_TAG: ${{ inputs.nvm_tag }}
+          NVM_VERSION: ${{ inputs.nvm_version }}
         run: |
-          $tag = $env:NVM_TAG
-          if ($tag -eq 'latest') {
-            # gh release list includes pre-releases (all v2 releases are pre-releases so far).
-            $tag = gh release list -R $env:NVM_REPO --limit 1 --json tagName --jq '.[0].tagName'
+          if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+            Write-Host "::error::winget is not available on this runner"
+            exit 1
           }
-          Write-Host "nvm-windows tag: $tag"
-          "tag=$tag" >> $env:GITHUB_OUTPUT
-          gh release download $tag -R $env:NVM_REPO -p '*-x64-setup.exe' -D "$env:RUNNER_TEMP\nvm"
-          Get-ChildItem "$env:RUNNER_TEMP\nvm"
-
-      - name: Install nvm-windows (silent)
-        run: |
-          $installer = Get-ChildItem "$env:RUNNER_TEMP\nvm\*-x64-setup.exe" | Select-Object -First 1
+          $version = $env:NVM_VERSION
+          if ($version -eq 'latest') {
+            $show = winget show --id $env:NVM_PACKAGE --exact --source winget --accept-source-agreements --disable-interactivity | Out-String
+            Write-Host $show
+            if ($show -notmatch '(?m)^Version:\s*(\S+)') {
+              Write-Host "::error::Could not read the latest $env:NVM_PACKAGE version from winget"
+              exit 1
+            }
+            $version = $Matches[1]
+          }
+          Write-Host "nvm-windows version: $version"
+          "version=v$version" >> $env:GITHUB_OUTPUT
 
           # The runner has Node preinstalled in C:\Program Files\nodejs. The installer detects
           # it (by node.exe in that folder) and "adopts" it: copies it into nvm, then uninstalls
@@ -75,21 +82,25 @@ jobs:
             Write-Host "Moving runner's preinstalled Node out of the way: $officialNode"
             Rename-Item $officialNode "$officialNode.runner"
           }
-          # The installer's fleet gate (installer/fleetgate.iss) aborts silent installs
-          # that have no visible console ancestor or package-manager parent, as on a CI
-          # runner. /NVMSELFUPGRADE=1 is the bypass its own in-app upgrade path uses.
-          $log = "$env:RUNNER_TEMP\nvm\setup.log"
-          $p = Start-Process $installer.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NVMSELFUPGRADE=1',"/LOG=`"$log`"" -Wait -PassThru
-          Write-Host "Installer exit code: $($p.ExitCode)"
 
-          if ($p.ExitCode -ne 0 -or -not (Test-Path "$env:LOCALAPPDATA\Author Software\nvm\nvm.exe")) {
+          # --custom adds the Inno Setup log to the manifest's own silent switches.
+          $wingetLog = "$env:RUNNER_TEMP\nvm-winget.log"
+          $log = "$env:RUNNER_TEMP\nvm-setup.log"
+          winget install --id $env:NVM_PACKAGE --exact --source winget --version $version `
+            --silent --accept-package-agreements --accept-source-agreements --disable-interactivity `
+            --log $wingetLog --custom "/LOG=`"$log`""
+          $exitCode = $LASTEXITCODE
+          Write-Host "winget exit code: $exitCode"
+
+          if ($exitCode -ne 0 -or -not (Test-Path "$env:LOCALAPPDATA\Author Software\nvm\nvm.exe")) {
             # nvm's own logs (install.log only exists if there were warnings,
-            # nvm-setup-failure.txt only on a hard failure), then the Inno Setup log.
+            # nvm-setup-failure.txt only on a hard failure), then the Inno Setup and winget logs.
             $logs = @(
               "$env:ProgramData\Author Software\nvm-setup-failure.txt",
               "$env:ProgramData\Author Software\nvm-setup.log",
               "$env:LOCALAPPDATA\Author Software\nvm\install.log",
-              $log
+              $log,
+              $wingetLog
             )
             foreach ($f in $logs) {
               if (Test-Path $f) { Write-Host "::group::$f"; Get-Content $f; Write-Host "::endgroup::" }
@@ -98,7 +109,7 @@ jobs:
             Get-WinEvent -LogName Application -MaxEvents 50 -ErrorAction SilentlyContinue |
               Where-Object { $_.Message -match 'NVM\d{4}' } |
               Format-List TimeCreated, Id, Message
-            Write-Host "::error::nvm-windows install failed (exit code $($p.ExitCode))"
+            Write-Host "::error::nvm-windows install failed (winget exit code $exitCode)"
             exit 1
           }
 
@@ -154,7 +165,7 @@ jobs:
           if ($node -and -not $fromFile) { Write-Host "Version did not come from .node-version" }
           $result = if ($pass) { 'pass' } else { 'fail' }
           Write-Host "Result: $result (expected ${{ matrix.expected }}, got $actual)"
-          "${{ matrix.fixture }}`t$result`t$actual`t${{ steps.download.outputs.tag }}" | Set-Content "$env:RUNNER_TEMP\result.tsv"
+          "${{ matrix.fixture }}`t$result`t$actual`t${{ steps.install.outputs.version }}" | Set-Content "$env:RUNNER_TEMP\result.tsv"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -162,6 +173,7 @@ jobs:
           path: ${{ runner.temp }}/result.tsv
 
   summary:
+    name: Results
     needs: fixture
     if: always()
     runs-on: ubuntu-latest
